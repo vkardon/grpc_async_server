@@ -10,6 +10,12 @@
 #include <grpcpp/grpcpp.h>
 #pragma GCC diagnostic pop
 
+#include <chrono>
+#include <climits>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
 #include "grpcUtils.hpp"
 
 namespace gen {
@@ -25,7 +31,7 @@ namespace gen {
 struct StatusEx : public grpc::Status
 {
     StatusEx(const grpc::Status& s) : grpc::Status(s) {}
-    operator bool() { return grpc::Status::ok(); }
+    operator bool() const { return grpc::Status::ok(); }
 };
 
 //
@@ -228,6 +234,13 @@ StatusEx GrpcClient<GRPC_SERVICE>::Call(GRPC_STUB_FUNC grpcStubFunc,
                                         const std::map<std::string, std::string>& metadata,
                                         std::string& errMsg, unsigned long timeout)
 {
+    if(!mStub)
+    {
+        grpc::Status s(grpc::StatusCode::FAILED_PRECONDITION, "GrpcClient is not initialized");
+        FormatStatusMsg(errMsg, __func__, req, s);
+        return s;
+    }
+
     // Create client context
     grpc::ClientContext context;
     CreateContext(context, metadata, timeout);
@@ -261,7 +274,10 @@ StatusEx GrpcClient<GRPC_SERVICE>::CallStream(GRPC_STUB_FUNC grpcStubFunc,
     while(reader->Read(&resp))
     {
         if(!respCallback(resp))
+        {
             context.TryCancel();
+            break;
+        }
         resp.Clear();
     }
 
@@ -280,12 +296,27 @@ StatusEx GrpcClient<GRPC_SERVICE>::CallClientStream(GRPC_STUB_FUNC grpcStubFunc,
                                                     const std::map<std::string, std::string>& metadata,
                                                     std::string& errMsg, unsigned long timeout)
 {
+    if(!mStub)
+    {
+        REQ req;
+        grpc::Status s(grpc::StatusCode::FAILED_PRECONDITION, "GrpcClient is not initialized");
+        FormatStatusMsg(errMsg, __func__, req, s);
+        return s;
+    }
+
     // Create client context
     grpc::ClientContext context;
     CreateContext(context, metadata, timeout);
 
     // Call service
     std::unique_ptr<grpc::ClientWriter<REQ>> writer((mStub.get()->*grpcStubFunc)(&context, &resp));
+    if(!writer)
+    {
+        REQ req;
+        grpc::Status s(grpc::StatusCode::INTERNAL, "Invalid (null) client stream writer");
+        FormatStatusMsg(errMsg, __func__, req, s);
+        return s;
+    }
 
     REQ req;
     while(reqCallback(req))
@@ -330,8 +361,14 @@ StatusEx GrpcClient<GRPC_SERVICE>::GetStream(GRPC_STUB_FUNC grpcStubFunc, const 
                                              grpc::ClientContext& context,
                                              std::string& errMsg)
 {
+    if(!mStub)
+    {
+        grpc::Status s(grpc::StatusCode::FAILED_PRECONDITION, "GrpcClient is not initialized");
+        FormatStatusMsg(errMsg, __func__, req, s);
+        return s;
+    }
+
     // Call service
-    RESP resp;
     reader = (mStub.get()->*grpcStubFunc)(&context, req);
     if(!reader)
     {
